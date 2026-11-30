@@ -94,6 +94,102 @@ jobs:
         print("removed ovl_mount_dir upperdir remote check")
         PY
 
+    - name: 先设置 ipc 命名空间的 user_ns
+      run: |
+        python3 << 'PY'
+        from pathlib import Path
+        path = Path("kernel_workspace/android-kernel/ipc/namespace.c")
+        text = path.read_text()
+        old = """\tatomic_set(&ns->count, 1);
+        \terr = mq_init_ns(ns);
+        \tif (err) {
+        \t\tns_free_inum(&ns->ns);
+        \t\tkfree(ns);
+        \t\treturn ERR_PTR(err);
+        \t}
+        \tatomic_inc(&nr_ipc_ns);
+
+        \tsem_init_ns(ns);
+        \tmsg_init_ns(ns);
+        \tshm_init_ns(ns);
+
+        \tns->user_ns = get_user_ns(user_ns);
+        """
+        new = """\tatomic_set(&ns->count, 1);
+        \tns->user_ns = get_user_ns(user_ns);
+        \terr = mq_init_ns(ns);
+        \tif (err) {
+        \t\tput_user_ns(ns->user_ns);
+        \t\tns_free_inum(&ns->ns);
+        \t\tkfree(ns);
+        \t\treturn ERR_PTR(err);
+        \t}
+        \tatomic_inc(&nr_ipc_ns);
+
+        \tsem_init_ns(ns);
+        \tmsg_init_ns(ns);
+        \tshm_init_ns(ns);
+        """
+        # The YAML block above keeps visual indent; restore real tabs.
+        old = old.replace("        \t", "\t")
+        new = new.replace("        \t", "\t")
+        if text.count(old) != 1:
+            raise SystemExit("ipc create_ipc_ns block count: %s" % text.count(old))
+        text = text.replace(old, new, 1)
+        if "ns->user_ns = get_user_ns(user_ns);\n\terr = mq_init_ns(ns);" not in text:
+            raise SystemExit("user_ns was not moved before mq_init_ns")
+        if text.count("ns->user_ns = get_user_ns(user_ns);") != 1:
+            raise SystemExit("unexpected user_ns assignment count")
+        path.write_text(text)
+        print("set ipc_namespace user_ns before mq_init_ns")
+        PY
+
+    - name: 允许加密目录上的 overlay 查找
+      run: |
+        python3 << 'PY'
+        from pathlib import Path
+        path = Path("kernel_workspace/android-kernel/fs/overlayfs/super.c")
+        text = path.read_text()
+        old = """\t\tif (this) {
+        \t\t\tif (unlikely(ovl_dentry_remote(this))) {
+        \t\t\t\tdput(this);
+        \t\t\t\terr = -EREMOTE;
+        \t\t\t\tgoto out;
+        \t\t\t}
+        \t\t\tif (ovl_is_whiteout(this)) {
+        \t\t\t\tdput(this);
+        \t\t\t\tthis = NULL;
+        \t\t\t\tupperopaque = true;
+        \t\t\t} else if (poe->numlower && ovl_is_opaquedir(this)) {
+        \t\t\t\tupperopaque = true;
+        \t\t\t}
+        \t\t}
+        """
+        new = """\t\tif (this) {
+        \t\t\tif (ovl_is_whiteout(this)) {
+        \t\t\t\tdput(this);
+        \t\t\t\tthis = NULL;
+        \t\t\t\tupperopaque = true;
+        \t\t\t} else if (unlikely(this->d_flags & DCACHE_OP_REAL)) {
+        \t\t\t\tdput(this);
+        \t\t\t\terr = -EREMOTE;
+        \t\t\t\tgoto out;
+        \t\t\t} else if (poe->numlower && ovl_is_opaquedir(this)) {
+        \t\t\t\tupperopaque = true;
+        \t\t\t}
+        \t\t}
+        """
+        old = old.replace("        \t", "\t")
+        new = new.replace("        \t", "\t")
+        if text.count(old) != 1:
+            raise SystemExit("ovl_lookup upper block count: %s" % text.count(old))
+        text = text.replace(old, new, 1)
+        if "ovl_dentry_remote(this)" in text.split("struct dentry *ovl_lookup", 1)[1].split("if (!upperopaque", 1)[0]:
+            raise SystemExit("lookup still rejects every remote upper dentry")
+        path.write_text(text)
+        print("allow fscrypt revalidate dentries in ovl_lookup")
+        PY
+
     - name: 设置ccache缓存
       uses: hendrikmuhs/ccache-action@v1.2.22
       with:
