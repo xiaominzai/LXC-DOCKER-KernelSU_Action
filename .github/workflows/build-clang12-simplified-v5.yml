@@ -198,6 +198,20 @@ jobs:
         print("allow fscrypt revalidate dentries in ovl_lookup")
         PY
 
+    - name: 修正 CIFS 里恒为真的数组判断
+      run: |
+        python3 << 'PY'
+        from pathlib import Path
+        path = Path("kernel_workspace/android-kernel/fs/cifs/connect.c")
+        text = path.read_text()
+        old = "\t\tif (server->server_RFC1001_name &&\n\t\t    server->server_RFC1001_name[0] != 0)\n"
+        new = "\t\tif (server->server_RFC1001_name[0] != 0)\n"
+        if text.count(old) != 1:
+            raise SystemExit("rfc1001 check count: %s" % text.count(old))
+        path.write_text(text.replace(old, new, 1))
+        print("use RFC1001 name length check only")
+        PY
+
     - name: 设置ccache缓存
       uses: hendrikmuhs/ccache-action@v1.2.22
       with:
